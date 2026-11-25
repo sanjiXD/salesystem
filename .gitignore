@@ -1,0 +1,16 @@
+# 课程报告不纳入版本库
+*.doc
+*.docx
+~$*
+
+# 运行期产物
+销售统计报表.txt
+gui_shot*.bmp
+gui_msg.log
+gui_selftest.txt
+gui_uitest.txt
+*.pdb
+
+# 编辑器
+.idea/
+.vscode/
