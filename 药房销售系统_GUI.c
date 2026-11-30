@@ -188,6 +188,8 @@ static int cmpSumByKeyAsc(const void *a, const void *b);
 #define ID_LV_RRES      (IDB_REPORT + 4)
 #define ID_LBL_RSUM     (IDB_REPORT + 5)
 #define ID_TV_REQ       (IDB_ARCH - 10)
+#define ID_LV_OVCAT     (IDB_ARCH - 20)          /* 总览页：分类经营概览 */
+#define ID_LV_OVRISK    (IDB_ARCH - 19)          /* 总览页：优先处理清单 */
 
 /* 新增/修改页共用的表单控件编号（两页各有一套，用基址区分） */
 #define F_NAME   0
@@ -225,6 +227,7 @@ static HWND  hSellKey, hSellCand, hSellQty, hSellPick,
              hSellAmt, hSellReceipt, hSellStat;        /* 销售页 */
 static Drug *g_sellSel = NULL;                         /* 销售页选中的药品 */
 static HWND  hRepMode, hRepLv, hRepSum;                /* 统计页 */
+static HWND  hOvCatLv, hOvRiskLv, hOvHint;             /* 总览页：分类概览 / 风险清单 / 提示 */
 
 /* 顶部摘要使用的统计量 */
 static int    g_statKinds = 0;                          /* 药品种类数 */
@@ -277,6 +280,7 @@ static void  fillQuery(void);
 static void  fillNear(void);
 static void  fillWarn(void);
 static void  fillReport(void);
+static void  fillOverviewPanels(void);
 static void  fillAddCat(void);
 static void  resetAddForm(void);
 static void  resetEditForm(void);
@@ -1623,37 +1627,31 @@ static void buildForm(HWND p, int baseId, HWND *form, HWND *cat, int top)
 }
 
 /* 函数名称：buildPage0
- * 功能描述：创建「系统总览」页：6 张指标卡片（WM_PAINT 绘制）+ 题目要求对照表。
+ * 功能描述：创建「系统总览」页：6 张指标卡片（WM_PAINT 绘制）+ 分类经营概览
+ *           + 临期/库存预警清单，两张表格均由 fillOverviewPanels 动态填充。
  * 参数说明：p —— 页面窗口
  * 返回值  ：无 */
 static void buildPage0(HWND p)
 {
-    static const char *titles[3] = { "题目要求（第 9 题）", "对应功能模块", "界面位置与实现要点" };
-    static const int widths[3] = { 300, 130, 520 };
-    HWND lv;                                /* 对照表句柄 */
+    static const char *catTitles[5] = { "功能分类", "品种", "库存", "累计销量", "销售额(元)" };
+    static const int   catWidths[5] = { 112, 54, 62, 82, 123 };
+    static const char *riskTitles[4] = { "编号", "药品名称", "类型", "提示" };
+    static const int   riskWidths[4] = { 44, 140, 66, 197 };
 
     pageTitle(p, "系统总览",
               "药房销售管理系统 —— 覆盖药品入库、查询、修改、删除、临期提醒、库存预警、模拟销售、销售统计与文件持久化");
-    lv = mkListView(p, ID_TV_REQ, 14, 200, 964, 392);
-    lvColumns(lv, titles, widths, 3);
-    {
-        static const char *rows[8][3] = {
-            { "1. 新增药品（名称/分类/生产日期/库存量）", "药品入库管理", "左侧「新增药品」页：表单录入 + 自动编号 + 字段合法性校验 + 分类去重提示" },
-            { "2. 查询库存与销售量（按名称、功能分类）", "查询库存与销量", "左侧「查询库存与销量」页：名称模糊 / 分类 / 编号 / 全部，结果表 + 合计" },
-            { "3. 修改药品信息", "数据修改", "左侧「修改 / 删除」页：按编号定位，10 个字段逐一回填修改，保存即落库" },
-            { "4. 删除药品记录", "数据删除", "左侧「修改 / 删除」页：二次确认后摘链释放，历史销售流水保留" },
-            { "5. 显示临期药品", "临期药品提醒", "左侧「临期药品提醒」页：按失效日期计算剩余天数，阈值可调，过期红色标注" },
-            { "6. 生成销售统计", "销售统计报表", "左侧「销售统计报表」页：总览 / 分类 / 排行 / 月度四张报表，一键导出 txt" },
-            { "7. 模拟销售（库存不足要提示）", "模拟销售（收银）", "左侧「模拟销售（收银）」页：候选表选药 + 数量校验 + 小票，库存不足立即拦截" },
-            { "8. 保存与读入数据（文本文件）", "文件持久化 / 库存预警", "启动自动载入 drugs.txt、sales.txt、config.txt；每次操作即时写盘" }
-        };
-        int i;                              /* 行下标 */
-        for (i = 0; i < 8; i++) {
-            lvRow(lv, rows[i], 3);
-        }
-    }
-    mkLabel(p, 0, "操作提示：左侧导航切换功能页；所有修改即时保存到数据文件，关闭窗口即安全退出。",
-            14, 596, 964, 18, g_fontSmall, RGB(110, 118, 132));
+
+    /* 左半区：按功能分类汇总的在库结构，兼看销售额贡献 */
+    mkGroup(p, 0, " 分类经营概览（按销售额降序） ", 14, 190, 470, 396);
+    hOvCatLv = mkListView(p, ID_LV_OVCAT, 24, 214, 450, 362);
+    lvColumns(hOvCatLv, catTitles, catWidths, 5);
+
+    /* 右半区：临期/过期与库存不足，按紧急程度排序 */
+    mkGroup(p, 0, " 需要优先处理 ", 494, 190, 484, 396);
+    hOvRiskLv = mkListView(p, ID_LV_OVRISK, 504, 214, 464, 362);
+    lvColumns(hOvRiskLv, riskTitles, riskWidths, 4);
+
+    hOvHint = mkLabel(p, 0, "", 14, 596, 964, 18, g_fontSmall, RGB(110, 118, 132));
 }
 
 /* 函数名称：buildPage1
@@ -2138,6 +2136,156 @@ static void refreshOverview(void)
     calcSalesTotal(&g_statTimes, &g_statQty, &g_statAmt);
 }
 
+static int cmpNearLocal(const void *a, const void *b);   /* 临期排序比较器（定义见下文） */
+
+/* 函数名称：fillOverviewPanels
+ * 功能描述：填充总览页的两张动态表：左侧按功能分类汇总品种/库存/销量/销售额，
+ *           右侧按紧急程度列出临期、过期与库存不足的药品。
+ * 参数说明：无
+ * 返回值  ：无 */
+static void fillOverviewPanels(void)
+{
+    typedef struct CatRow {
+        char   name[MAX_CAT];               /* 功能分类名称 */
+        int    kinds;                       /* 该分类品种数 */
+        int    stock;                       /* 该分类库存合计 */
+        int    sold;                        /* 该分类累计销量合计 */
+        double amt;                         /* 该分类销售金额合计 */
+    } CatRow;
+    CatRow cats[64];                        /* 分类聚合表（演示数据 10 类，留足余量） */
+    int nCat = 0;                           /* 已聚合的分类数 */
+    int i, j;                               /* 循环下标 */
+    Drug *p;                                /* 药品遍历指针 */
+    SaleRecord *r;                          /* 流水遍历指针 */
+    char buf[256];                          /* 底部提示文本 */
+
+    if (hOvCatLv == NULL || hOvRiskLv == NULL) {
+        return;
+    }
+
+    /* 1. 在药品链表中收集分类，并累加品种数、库存与累计销量 */
+    for (p = g_drugHead; p != NULL; p = p->next) {
+        for (i = 0; i < nCat; i++) {
+            if (strcmp(cats[i].name, p->category) == 0) {
+                break;
+            }
+        }
+        if (i == nCat) {
+            if (nCat >= (int)(sizeof(cats) / sizeof(cats[0]))) {
+                continue;
+            }
+            snprintf(cats[nCat].name, sizeof(cats[nCat].name), "%s", p->category);
+            cats[nCat].kinds = 0;
+            cats[nCat].stock = 0;
+            cats[nCat].sold = 0;
+            cats[nCat].amt = 0.0;
+            nCat++;
+        }
+        cats[i].kinds++;
+        cats[i].stock += p->stock;
+        cats[i].sold += p->sold;
+    }
+
+    /* 2. 销售金额按流水记录的分类累加（已下架药品仍有历史流水） */
+    for (r = g_saleHead; r != NULL; r = r->next) {
+        for (i = 0; i < nCat; i++) {
+            if (strcmp(cats[i].name, r->category) == 0) {
+                cats[i].amt += r->amount;
+                break;
+            }
+        }
+    }
+
+    /* 3. 按销售额降序做插入排序（分类数很少，插入排序足够） */
+    for (i = 1; i < nCat; i++) {
+        CatRow cur = cats[i];               /* 待插入的分类 */
+        j = i - 1;
+        while (j >= 0 && cats[j].amt < cur.amt) {
+            cats[j + 1] = cats[j];
+            j--;
+        }
+        cats[j + 1] = cur;
+    }
+
+    lvClear(hOvCatLv);
+    for (i = 0; i < nCat; i++) {
+        const char *cols[5];                /* 一行各列文本 */
+        cols[0] = cats[i].name;
+        cols[1] = intStr(cats[i].kinds);
+        cols[2] = intStr(cats[i].stock);
+        cols[3] = intStr(cats[i].sold);
+        cols[4] = yuan(cats[i].amt);
+        lvRow(hOvCatLv, cols, 5);
+    }
+
+    /* 4. 右侧清单：先按剩余天数升序放临期/过期，再补库存低于下限的品种 */
+    {
+        ExpiryPair *arr = NULL;             /* 临期药品动态数组 */
+        int n = 0, cap = 0;                 /* 元素个数与容量 */
+        int shown = 0;                      /* 已输出行数 */
+        for (p = g_drugHead; p != NULL; p = p->next) {
+            int left = daysLeftOf(p);       /* 剩余天数 */
+            if (left < g_nearDays) {
+                if (n >= cap) {
+                    int newCap = (cap == 0) ? 16 : cap * 2;
+                    ExpiryPair *tmp = (ExpiryPair *)realloc(arr, (size_t)newCap * sizeof(ExpiryPair));
+                    if (tmp == NULL) {
+                        break;
+                    }
+                    arr = tmp;
+                    cap = newCap;
+                }
+                arr[n].drug = p;
+                arr[n].daysLeft = left;
+                n++;
+            }
+        }
+        if (n > 1) {
+            qsort(arr, (size_t)n, sizeof(ExpiryPair), cmpNearLocal);
+        }
+        lvClear(hOvRiskLv);
+        for (i = 0; i < n && shown < 12; i++) {
+            const char *cols[4];            /* 一行各列文本 */
+            char tip[48];                   /* 剩余天数提示 */
+            if (arr[i].daysLeft < 0) {
+                snprintf(tip, sizeof(tip), "已过期 %d 天", -arr[i].daysLeft);
+            } else {
+                snprintf(tip, sizeof(tip), "剩余 %d 天", arr[i].daysLeft);
+            }
+            cols[0] = intStr(arr[i].drug->id);
+            cols[1] = arr[i].drug->name;
+            cols[2] = (arr[i].daysLeft < 0) ? "已过期" : "临期";
+            cols[3] = tip;
+            lvRow(hOvRiskLv, cols, 4);
+            shown++;
+        }
+        for (p = g_drugHead; p != NULL && shown < 12; p = p->next) {
+            if (p->stock < p->lowLimit && daysLeftOf(p) >= g_nearDays) {
+                const char *cols[4];        /* 一行各列文本 */
+                char tip[64];               /* 缺口与进货建议 */
+                snprintf(tip, sizeof(tip), "缺口 %d，建议进 %d",
+                         p->lowLimit - p->stock, p->lowLimit * 3 - p->stock);
+                cols[0] = intStr(p->id);
+                cols[1] = p->name;
+                cols[2] = "库存预警";
+                cols[3] = tip;
+                lvRow(hOvRiskLv, cols, 4);
+                shown++;
+            }
+        }
+        if (shown == 0) {
+            const char *cols[4] = { "—", "全部正常", "—", "暂无临期或库存预警药品" };
+            lvRow(hOvRiskLv, cols, 4);
+        }
+        free(arr);
+        snprintf(buf, sizeof(buf),
+                 "共 %d 个功能分类、%d 种药品；需优先处理 %d 项（临期/过期 %d 种、库存预警 %d 种），"
+                 "数据随每次增删改售操作即时刷新。",
+                 nCat, g_statKinds, g_statNear + g_statWarn, g_statNear, g_statWarn);
+        setCtlText(hOvHint, buf);
+    }
+}
+
 /* 函数名称：refreshAll
  * 功能描述：全局刷新：统计指标 + 标题栏 + 各页数据。
  * 参数说明：无
@@ -2146,6 +2294,7 @@ static void refreshAll(void)
 {
     refreshOverview();
     setHeaderInfo();
+    fillOverviewPanels();
     fillArch();
     fillQuery();
     fillAddCat();
